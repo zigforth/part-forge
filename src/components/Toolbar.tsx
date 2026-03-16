@@ -162,9 +162,9 @@ function ToolBtn({ children, onClick, active, accent, danger }: {
   accent?: boolean;
   danger?: boolean;
 }) {
-  let bg = 'transparent';
-  let color = colors.text;
-  let border = 'transparent';
+  let bg: string = 'transparent';
+  let color: string = colors.text;
+  let border: string = 'transparent';
 
   if (active) { bg = colors.amber + '22'; border = colors.amber; color = colors.amber; }
   if (accent) { bg = colors.amber + '22'; color = colors.amber; }

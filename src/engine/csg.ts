@@ -5,17 +5,10 @@ import { buildGeometry } from './geometry';
 
 const evaluator = new Evaluator();
 
-const opMap = {
-  add: ADDITION,
-  subtract: SUBTRACTION,
-  intersect: INTERSECTION,
-} as const;
-
 export function computeCSG(shapes: Shape[]): THREE.BufferGeometry | null {
   const visible = shapes.filter((s) => s.visible);
   if (visible.length === 0) return null;
 
-  // Process in order: first shape is the base, then apply operations
   const addShapes = visible.filter((s) => s.operation === 'add');
   const subtractShapes = visible.filter((s) => s.operation === 'subtract');
   const intersectShapes = visible.filter((s) => s.operation === 'intersect');
@@ -32,8 +25,8 @@ export function computeCSG(shapes: Shape[]): THREE.BufferGeometry | null {
     if (!result) {
       result = brush;
     } else {
-      const newResult = evaluator.evaluate(result, brush, ADDITION);
-      result = new Brush(newResult.geometry);
+      const res: Brush = evaluator.evaluate(result, brush, ADDITION);
+      result = new Brush(res.geometry);
       result.updateMatrixWorld();
     }
   }
@@ -46,8 +39,8 @@ export function computeCSG(shapes: Shape[]): THREE.BufferGeometry | null {
     const brush = new Brush(geo);
     brush.updateMatrixWorld();
 
-    const newResult = evaluator.evaluate(result, brush, SUBTRACTION);
-    result = new Brush(newResult.geometry);
+    const res: Brush = evaluator.evaluate(result, brush, SUBTRACTION);
+    result = new Brush(res.geometry);
     result.updateMatrixWorld();
   }
 
@@ -57,8 +50,8 @@ export function computeCSG(shapes: Shape[]): THREE.BufferGeometry | null {
     const brush = new Brush(geo);
     brush.updateMatrixWorld();
 
-    const newResult = evaluator.evaluate(result, brush, INTERSECTION);
-    result = new Brush(newResult.geometry);
+    const res: Brush = evaluator.evaluate(result, brush, INTERSECTION);
+    result = new Brush(res.geometry);
     result.updateMatrixWorld();
   }
 

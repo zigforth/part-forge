@@ -109,7 +109,7 @@ export default function ParamPanel() {
         <ParamSlider
           key={keys[i]}
           label={def.label}
-          value={(shape.params as Record<string, number>)[keys[i]]}
+          value={(shape.params as unknown as Record<string, number>)[keys[i]]}
           min={def.min}
           max={def.max}
           step={def.step}
