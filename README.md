@@ -1,73 +1,75 @@
-# React + TypeScript + Vite
+# MILES Part Forge
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Browser-based 3D part designer using CSG (Constructive Solid Geometry) boolean operations. Describe a part in natural language and Claude generates parametric shapes. Export STL for 3D printing.
 
-Currently, two official plugins are available:
+## Features
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+- CSG boolean operations (union, subtract, intersect) via Three.js + three-bvh-csg
+- AI-assisted design — describe parts in natural language, Claude Opus generates shapes
+- Conversational refinement ("make it a U-channel instead")
+- Parametric templates (L-bracket, standoff, mounting plate, cable shroud, U-channel, fan grille)
+- STL export for 3D printing
+- Undo/redo, keyboard shortcuts
+- Dark theme with amber/gold accents
 
-## React Compiler
+## Tech Stack
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+- **Frontend:** React + TypeScript, Vite, Three.js, three-bvh-csg, Zustand (state)
+- **Backend:** FastAPI (Python) — proxies Claude API for AI shape generation
+- **AI:** Claude Opus (temperature=0) for deterministic parametric output
+- **Deploy:** Docker on Alfred (192.168.1.132), nginx port 3100
+- **Repo:** https://github.com/zigforth/part-forge
 
-## Expanding the ESLint configuration
+## Local Development
 
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
+```bash
+# Frontend (port 5173)
+npm install
+npm run dev
 
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+# Backend (port 8000, separate terminal)
+export ANTHROPIC_API_KEY=...
+uvicorn api.main:app --reload
 ```
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+Vite proxies `/api/` to localhost:8000 in dev mode.
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+## Deploy
 
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+```bash
+ssh root@192.168.1.132
+cd /mnt/nas/part-forge
+docker-compose up -d --build
 ```
+
+NAS mounted at `/mnt/nas` (persisted in fstab). `.env` with `ANTHROPIC_API_KEY` on Alfred.
+
+## Project Structure
+
+```
+part-forge/
+  src/
+    engine/              # CSG engine, geometry, STL export, templates
+    store/               # Zustand state (shapes, selection, undo/redo)
+    components/          # Viewport, Toolbar, ShapeTree, ParamPanel, PromptBar
+    theme/               # Design tokens (dark theme, amber accents)
+    types/               # Shape, Operation, Template definitions
+  api/
+    main.py              # FastAPI + Claude system prompt
+  docker-compose.yml
+```
+
+## Design
+
+- All dimensions in mm, snapped to 0.5mm
+- Shapes: box, cylinder, sphere, tube
+- Operations: add (union), subtract (cut), intersect
+- CSG order: all adds unioned, then subtracts cut, then intersects applied
+- Keyboard: 1/2/3 view modes, R rotate, Del delete, Ctrl+Z undo
+
+## Known Limitations
+
+- AI inconsistent for complex parts — best workflow is AI rough shape + manual fine-tune
+- No web worker for CSG yet (UI blocks on complex parts)
+- No fillet/chamfer or measurement tools
+- Public DNS blocked — needs Caddy reverse proxy when Xpenology VM ready
