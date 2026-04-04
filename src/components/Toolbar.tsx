@@ -13,7 +13,7 @@ const shapeTypes: { type: ShapeType; label: string }[] = [
   { type: 'tube', label: 'Tube' },
 ];
 
-const viewModes: { mode: ViewMode; label: string; key: string }[] = [
+const partViewModes: { mode: ViewMode; label: string; key: string }[] = [
   { mode: 'combined', label: 'Combined', key: '1' },
   { mode: 'individual', label: 'Individual', key: '2' },
   { mode: 'wireframe', label: 'Wireframe', key: '3' },
@@ -31,7 +31,13 @@ export default function Toolbar() {
   const importJSON = usePartStore((s) => s.importJSON);
   const undo = usePartStore((s) => s.undo);
   const redo = usePartStore((s) => s.redo);
+  const assembly = usePartStore((s) => s.assembly);
+  const createAssembly = usePartStore((s) => s.createAssembly);
+  const exportAssemblyJSON = usePartStore((s) => s.exportAssemblyJSON);
+  const importAssemblyJSON = usePartStore((s) => s.importAssemblyJSON);
+  const saveShapesToActivePart = usePartStore((s) => s.saveShapesToActivePart);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const assemblyFileInputRef = useRef<HTMLInputElement>(null);
 
   const handleExportSTL = () => {
     const geo = computeCSG(shapes);
@@ -56,6 +62,27 @@ export default function Toolbar() {
     reader.readAsText(file);
     e.target.value = '';
   };
+
+  const handleSaveAssembly = () => {
+    const json = exportAssemblyJSON();
+    const blob = new Blob([json], { type: 'application/json' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = `${assembly?.name || 'assembly'}.json`;
+    link.click();
+    URL.revokeObjectURL(link.href);
+  };
+
+  const handleLoadAssembly = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => importAssemblyJSON(reader.result as string);
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const isAssemblyMode = viewMode === 'assembly' || viewMode === 'print';
 
   return (
     <div style={{
@@ -114,7 +141,7 @@ export default function Toolbar() {
       <Divider />
 
       {/* View modes */}
-      {viewModes.map(({ mode, label, key }) => (
+      {!isAssemblyMode && partViewModes.map(({ mode, label, key }) => (
         <ToolBtn
           key={mode}
           active={viewMode === mode}
@@ -123,6 +150,35 @@ export default function Toolbar() {
           [{key}] {label}
         </ToolBtn>
       ))}
+
+      {/* Assembly mode toggle */}
+      {assembly && (
+        <>
+          <ToolBtn
+            active={viewMode === 'assembly'}
+            onClick={() => {
+              if (viewMode === 'print') saveShapesToActivePart();
+              setViewMode('assembly');
+            }}
+          >
+            Assembly
+          </ToolBtn>
+          {viewMode === 'print' && (
+            <ToolBtn
+              active
+              onClick={() => {}}
+            >
+              Print View
+            </ToolBtn>
+          )}
+        </>
+      )}
+
+      {!assembly && (
+        <ToolBtn onClick={() => createAssembly('New Assembly')} accent>
+          New Assembly
+        </ToolBtn>
+      )}
 
       <ToolBtn onClick={toggleGrid}>Grid</ToolBtn>
 
@@ -136,8 +192,17 @@ export default function Toolbar() {
 
       {/* Export/Save/Load/Clear */}
       <ToolBtn onClick={handleExportSTL} accent>Export STL</ToolBtn>
-      <ToolBtn onClick={handleSaveJSON}>Save</ToolBtn>
-      <ToolBtn onClick={() => fileInputRef.current?.click()}>Load</ToolBtn>
+      {assembly ? (
+        <>
+          <ToolBtn onClick={handleSaveAssembly}>Save Assembly</ToolBtn>
+          <ToolBtn onClick={() => assemblyFileInputRef.current?.click()}>Load Assembly</ToolBtn>
+        </>
+      ) : (
+        <>
+          <ToolBtn onClick={handleSaveJSON}>Save</ToolBtn>
+          <ToolBtn onClick={() => fileInputRef.current?.click()}>Load</ToolBtn>
+        </>
+      )}
       <ToolBtn onClick={clearAll} danger>Clear</ToolBtn>
 
       <input
@@ -145,6 +210,13 @@ export default function Toolbar() {
         type="file"
         accept=".json"
         onChange={handleLoadJSON}
+        style={{ display: 'none' }}
+      />
+      <input
+        ref={assemblyFileInputRef}
+        type="file"
+        accept=".json"
+        onChange={handleLoadAssembly}
         style={{ display: 'none' }}
       />
     </div>

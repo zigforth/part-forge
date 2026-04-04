@@ -1,8 +1,19 @@
 import { create } from 'zustand';
-import type { Shape, ShapeType, Operation, ViewMode, ShapeParams } from '../types';
+import type { Shape, ShapeType, Operation, ViewMode, ShapeParams, Assembly, Part, Join, JoinType, PrintBed } from '../types';
 
 let nextId = 1;
 const genId = () => `shape_${nextId++}`;
+
+let nextPartId = 1;
+const genPartId = () => `part_${nextPartId++}`;
+
+let nextJoinId = 1;
+const genJoinId = () => `join_${nextJoinId++}`;
+
+let nextAssemblyId = 1;
+const genAssemblyId = () => `assembly_${nextAssemblyId++}`;
+
+const DEFAULT_PRINT_BED: PrintBed = { x: 256, y: 256, z: 256 };
 
 const defaultParams: Record<ShapeType, ShapeParams> = {
   box: { width: 20, height: 10, depth: 20 },
@@ -48,6 +59,22 @@ interface PartStore {
 
   exportJSON: () => string;
   importJSON: (json: string) => void;
+
+  // Assembly
+  assembly: Assembly | null;
+  activePartId: string | null;
+
+  createAssembly: (name: string) => void;
+  addPart: (name: string) => void;
+  removePart: (id: string) => void;
+  setActivePart: (id: string | null) => void;
+  updatePart: (id: string, updates: Partial<Pick<Part, 'name' | 'position' | 'rotation' | 'printBed'>>) => void;
+  saveShapesToActivePart: () => void;
+  loadShapesFromPart: (partId: string) => void;
+  addJoin: (partA: string, partB: string, type: JoinType, points: [number, number, number][]) => void;
+  removeJoin: (id: string) => void;
+  exportAssemblyJSON: () => string;
+  importAssemblyJSON: (json: string) => void;
 }
 
 export const usePartStore = create<PartStore>((set, get) => ({
@@ -202,6 +229,170 @@ export const usePartStore = create<PartStore>((set, get) => ({
       }
     } catch {
       console.error('Failed to import JSON');
+    }
+  },
+
+  // --- Assembly ---
+  assembly: null,
+  activePartId: null,
+
+  createAssembly: (name) => {
+    set({
+      assembly: {
+        id: genAssemblyId(),
+        name,
+        parts: [],
+        joins: [],
+      },
+      activePartId: null,
+      viewMode: 'assembly',
+    });
+  },
+
+  addPart: (name) => {
+    const part: Part = {
+      id: genPartId(),
+      name,
+      shapes: [],
+      position: [0, 0, 0],
+      rotation: [0, 0, 0],
+      printBed: { ...DEFAULT_PRINT_BED },
+    };
+    set((s) => {
+      if (!s.assembly) return s;
+      return {
+        assembly: {
+          ...s.assembly,
+          parts: [...s.assembly.parts, part],
+        },
+      };
+    });
+  },
+
+  removePart: (id) => {
+    set((s) => {
+      if (!s.assembly) return s;
+      return {
+        assembly: {
+          ...s.assembly,
+          parts: s.assembly.parts.filter((p) => p.id !== id),
+          joins: s.assembly.joins.filter((j) => j.partA !== id && j.partB !== id),
+        },
+        activePartId: s.activePartId === id ? null : s.activePartId,
+      };
+    });
+  },
+
+  setActivePart: (id) => {
+    const state = get();
+    // Save current shapes to the previously active part before switching
+    if (state.activePartId && state.assembly) {
+      get().saveShapesToActivePart();
+    }
+    if (id) {
+      // Load shapes from the target part
+      get().loadShapesFromPart(id);
+    }
+    set({ activePartId: id });
+  },
+
+  updatePart: (id, updates) => {
+    set((s) => {
+      if (!s.assembly) return s;
+      return {
+        assembly: {
+          ...s.assembly,
+          parts: s.assembly.parts.map((p) =>
+            p.id === id ? { ...p, ...updates } : p
+          ),
+        },
+      };
+    });
+  },
+
+  saveShapesToActivePart: () => {
+    set((s) => {
+      if (!s.assembly || !s.activePartId) return s;
+      return {
+        assembly: {
+          ...s.assembly,
+          parts: s.assembly.parts.map((p) =>
+            p.id === s.activePartId
+              ? { ...p, shapes: JSON.parse(JSON.stringify(s.shapes)) }
+              : p
+          ),
+        },
+      };
+    });
+  },
+
+  loadShapesFromPart: (partId) => {
+    const state = get();
+    if (!state.assembly) return;
+    const part = state.assembly.parts.find((p) => p.id === partId);
+    if (!part) return;
+    const shapes: Shape[] = part.shapes.map((s) => ({ ...s, id: genId() }));
+    set((s) => ({
+      shapes,
+      selectedId: shapes.length > 0 ? shapes[0].id : null,
+      csgStale: s.csgStale + 1,
+    }));
+  },
+
+  addJoin: (partA, partB, type, points) => {
+    const join: Join = {
+      id: genJoinId(),
+      partA,
+      partB,
+      type,
+      points,
+    };
+    set((s) => {
+      if (!s.assembly) return s;
+      return {
+        assembly: {
+          ...s.assembly,
+          joins: [...s.assembly.joins, join],
+        },
+      };
+    });
+  },
+
+  removeJoin: (id) => {
+    set((s) => {
+      if (!s.assembly) return s;
+      return {
+        assembly: {
+          ...s.assembly,
+          joins: s.assembly.joins.filter((j) => j.id !== id),
+        },
+      };
+    });
+  },
+
+  exportAssemblyJSON: () => {
+    const state = get();
+    // Save current shapes to active part first
+    if (state.activePartId) {
+      get().saveShapesToActivePart();
+    }
+    return JSON.stringify({ version: 1, assembly: get().assembly }, null, 2);
+  },
+
+  importAssemblyJSON: (json) => {
+    try {
+      const data = JSON.parse(json);
+      if (data.assembly) {
+        set({
+          assembly: data.assembly,
+          activePartId: null,
+          viewMode: 'assembly',
+          shapes: [],
+          selectedId: null,
+        });
+      }
+    } catch {
+      console.error('Failed to import assembly JSON');
     }
   },
 }));

@@ -18,6 +18,12 @@ export const colors = {
   white: '#ffffff',
 
   scene: '#0a0a0f',
+
+  // Assembly mode
+  joinCyan: '#00e5ff',
+  bedGhost: '#334455',
+  bedWarn: '#ff4444',
+  partInactive: '#555568',
 } as const;
 
 export const operationColors: Record<string, string> = {

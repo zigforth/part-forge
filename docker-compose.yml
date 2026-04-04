@@ -16,7 +16,8 @@ services:
       dockerfile: Dockerfile.api
     container_name: miles-part-forge-api
     environment:
-      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - BROKER_URL=${BROKER_URL:-http://192.168.1.202:8400}
+      - CLAUDE_MODEL=${CLAUDE_MODEL:-claude-opus-4-6}
     privileged: true
     restart: unless-stopped
     labels:

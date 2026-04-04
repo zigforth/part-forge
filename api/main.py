@@ -1,10 +1,10 @@
 import os
 import json
 import logging
+import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from anthropic import Anthropic
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("part-forge")
@@ -18,7 +18,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-client = Anthropic(api_key=os.environ.get("ANTHROPIC_API_KEY"))
+BROKER_URL = os.environ.get("BROKER_URL", "http://192.168.1.132:8400")
+CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "claude-opus-4-6")
 
 SYSTEM_PROMPT = """You are a 3D part designer for Part Forge, a CSG modelling tool that outputs shapes for 3D printing (FDM).
 
@@ -209,34 +210,44 @@ async def generate(req: GenerateRequest):
         log.info("User prompt: %s", req.prompt)
         log.info("History turns: %d", len(req.history) // 2)
         log.info("Current shapes: %d", len(req.current_shapes))
-        log.info("Full messages sent to Claude:\n%s", json.dumps(messages, indent=2))
+        log.info("Broker: %s, Model: %s", BROKER_URL, CLAUDE_MODEL)
 
-        response = client.messages.create(
-            model="claude-opus-4-6",
-            max_tokens=4096,
-            temperature=0,
-            system=SYSTEM_PROMPT,
-            messages=messages,
-        )
+        # Call miles-broker instead of Anthropic API directly
+        async with httpx.AsyncClient(timeout=120.0) as client:
+            broker_response = await client.post(
+                f"{BROKER_URL}/v1/chat",
+                json={
+                    "system": SYSTEM_PROMPT,
+                    "messages": messages,
+                    "max_tokens": 4096,
+                    "model": CLAUDE_MODEL,
+                    "source": "part-forge",
+                },
+            )
+            broker_response.raise_for_status()
 
-        text = response.content[0].text.strip()
-        log.info("=== CLAUDE RESPONSE (raw) ===\n%s", text)
+        data = broker_response.json()
+        text = data["content"][0]["text"].strip()
+        log.info("=== BROKER RESPONSE (raw) ===\n%s", text)
 
         # Try to parse JSON — handle possible markdown fencing
         if text.startswith("```"):
             text = text.split("\n", 1)[1].rsplit("```", 1)[0].strip()
 
-        data = json.loads(text)
+        shapes_data = json.loads(text)
 
-        if "shapes" not in data or not isinstance(data["shapes"], list):
+        if "shapes" not in shapes_data or not isinstance(shapes_data["shapes"], list):
             raise ValueError("Response missing shapes array")
 
-        log.info("=== PARSED: %d shapes ===", len(data["shapes"]))
-        for s in data["shapes"]:
+        log.info("=== PARSED: %d shapes ===", len(shapes_data["shapes"]))
+        for s in shapes_data["shapes"]:
             log.info("  %s [%s] %s pos=%s", s.get("label"), s.get("operation"), s.get("type"), s.get("position"))
 
-        return data
+        return shapes_data
 
+    except httpx.HTTPStatusError as e:
+        log.error("Broker HTTP error: %s", e)
+        raise HTTPException(502, f"Broker error: {e.response.status_code}")
     except json.JSONDecodeError as e:
         log.error("JSON parse failed: %s\nRaw text: %s", e, text)
         raise HTTPException(502, "AI returned invalid JSON")
@@ -247,4 +258,4 @@ async def generate(req: GenerateRequest):
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok"}
+    return {"status": "ok", "broker": BROKER_URL, "model": CLAUDE_MODEL}

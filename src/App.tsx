@@ -3,6 +3,7 @@ import Toolbar from './components/Toolbar';
 import PromptBar from './components/PromptBar';
 import Viewport from './components/Viewport';
 import ShapeTree from './components/ShapeTree';
+import AssemblyTree from './components/AssemblyTree';
 import ParamPanel from './components/ParamPanel';
 import { usePartStore } from './store/usePartStore';
 import { colors } from './theme/tokens';
@@ -18,6 +19,10 @@ export default function App() {
       if (e.key === '1') store.setViewMode('combined');
       if (e.key === '2') store.setViewMode('individual');
       if (e.key === '3') store.setViewMode('wireframe');
+      if (e.key === '4' && store.assembly) {
+        if (store.viewMode === 'print') store.saveShapesToActivePart();
+        store.setViewMode('assembly');
+      }
       if (e.key === 'g' || e.key === 'G') store.toggleGrid();
       if (e.key === 'Delete' && store.selectedId) store.deleteShape(store.selectedId);
       if (e.key === 'r' || e.key === 'R') {
@@ -79,6 +84,7 @@ export default function App() {
           flexShrink: 0,
         }}>
           <div style={{ flex: 1, overflowY: 'auto', borderBottom: `1px solid ${colors.border}` }}>
+            <AssemblyTree />
             <ShapeTree />
           </div>
           <div style={{ flex: 1, overflowY: 'auto' }}>

@@ -14,7 +14,14 @@ export default function PromptBar() {
   const [history, setHistory] = useState<Message[]>([]);
   const loadShapes = usePartStore((s) => s.loadShapes);
   const shapes = usePartStore((s) => s.shapes);
+  const viewMode = usePartStore((s) => s.viewMode);
+  const assembly = usePartStore((s) => s.assembly);
+  const activePartId = usePartStore((s) => s.activePartId);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  const activePart = assembly?.parts.find((p) => p.id === activePartId);
+  const isAssemblyView = viewMode === 'assembly';
+  const isPrintView = viewMode === 'print';
 
   const handleSubmit = async () => {
     if (!prompt.trim() || loading) return;
@@ -128,9 +135,14 @@ export default function PromptBar() {
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && handleSubmit()}
-          placeholder={history.length > 0
-            ? "Refine... e.g. 'no that's an L, make it a U' or 'add mounting holes'"
-            : "Describe a part... e.g. '120mm fan grille with 4 M3 screw holes'"
+          placeholder={
+            history.length > 0
+              ? "Refine... e.g. 'no that's an L, make it a U' or 'add mounting holes'"
+              : isPrintView && activePart
+                ? `Design ${activePart.name}... e.g. 'vertex connector with 3 bolt holes'`
+                : isAssemblyView
+                  ? "Describe a new part to add to the assembly..."
+                  : "Describe a part... e.g. '120mm fan grille with 4 M3 screw holes'"
           }
           disabled={loading}
           style={{
