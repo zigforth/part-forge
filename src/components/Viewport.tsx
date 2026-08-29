@@ -2,13 +2,16 @@ import { useEffect, useRef, useCallback } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { usePartStore } from '../store/usePartStore';
-import { computeCSG } from '../engine/csg';
-import { buildGeometry } from '../engine/geometry';
+import { useLibraryStore } from '../store/useLibraryStore';
 import { createPostProcessing, resizePostProcessing, type PostProcessing } from '../engine/postprocessing';
-import { createStarfield, updateStarfield, type Starfield } from '../engine/starfield';
-import { PART_GLOW_VERTEX, PART_GLOW_FRAGMENT, PART_HALO_VERTEX, PART_HALO_FRAGMENT, JOIN_VERTEX, JOIN_FRAGMENT } from '../engine/shaders';
-import { colors, operationColors } from '../theme/tokens';
+import { updateStarfield, type Starfield } from '../engine/starfield';
+import { colors } from '../theme/tokens';
+import { renderScene, type RenderContext } from '../renderers';
 
+/**
+ * Scene host — owns the renderer, camera, controls, lights and render loop.
+ * What gets drawn for each view mode lives in ../renderers.
+ */
 export default function Viewport() {
   const containerRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
@@ -29,7 +32,8 @@ export default function Viewport() {
   const cameraTargetRef = useRef<THREE.Vector3 | null>(null);
   const cameraLookTargetRef = useRef<THREE.Vector3 | null>(null);
 
-  // Track shader uniforms that need time updates
+  // Shader uniforms needing time updates. Cleared in place by renderScene so the
+  // render loop keeps iterating the same array instance.
   const shaderUniformsRef = useRef<Array<{ uTime: THREE.IUniform }>>([]);
 
   // Init scene
@@ -107,7 +111,6 @@ export default function Viewport() {
         }
       }
       if (cameraLookTargetRef.current) {
-        const current = new THREE.Vector3();
         controls.target.copy(controls.target.lerp(cameraLookTargetRef.current, 0.05));
         if (controls.target.distanceTo(cameraLookTargetRef.current) < 0.5) {
           cameraLookTargetRef.current = null;
@@ -170,9 +173,12 @@ export default function Viewport() {
           cameraTargetRef.current = pos.clone().add(new THREE.Vector3(40, 30, 40));
           cameraLookTargetRef.current = pos.clone();
 
-          // Switch to print view for this part
           state.setActivePart(partId);
-          state.setViewMode('print');
+          // Print view edits shapes; imported meshes have none, so just select those
+          const part = state.assembly.parts.find((p) => p.id === partId);
+          if (part?.kind !== 'mesh') {
+            state.setViewMode('print');
+          }
         }
       }
     };
@@ -189,281 +195,22 @@ export default function Viewport() {
 
   // Rebuild meshes when shapes change
   const rebuildScene = useCallback(() => {
-    const group = meshGroupRef.current;
-    const assemblyGroup = assemblyGroupRef.current;
-
-    // Clear shader uniforms tracking
-    shaderUniformsRef.current = [];
-
-    // Clear old meshes from both groups
-    const clearGroup = (g: THREE.Group) => {
-      while (g.children.length > 0) {
-        const child = g.children[0] as THREE.Mesh;
-        child.geometry?.dispose();
-        if (child.material) {
-          if (Array.isArray(child.material)) child.material.forEach((m) => m.dispose());
-          else (child.material as THREE.Material).dispose();
-        }
-        g.remove(child);
-      }
+    const ctx: RenderContext = {
+      meshGroup: meshGroupRef.current,
+      assemblyGroup: assemblyGroupRef.current,
+      shaderUniforms: shaderUniformsRef.current,
     };
-    clearGroup(group);
-    clearGroup(assemblyGroup);
 
     const { shapes, viewMode, selectedId, assembly, activePartId } = usePartStore.getState();
-
-    // Assembly view — render all parts positioned in world space
-    if (viewMode === 'assembly' && assembly) {
-      group.visible = false;
-      assemblyGroup.visible = true;
-
-      for (const part of assembly.parts) {
-        if (part.shapes.length === 0) continue;
-
-        try {
-          const geo = computeCSG(part.shapes);
-          if (!geo) continue;
-
-          const isActive = part.id === activePartId;
-          const partColor = new THREE.Color(isActive ? colors.amber : colors.partInactive);
-
-          if (isActive) {
-            // Active part: Fresnel glow material
-            const uniforms = {
-              uColor: { value: partColor },
-              uTime: { value: 0 },
-              uIntensity: { value: 1.0 },
-              uBreathRate: { value: 3.8 },
-            };
-            const mat = new THREE.ShaderMaterial({
-              vertexShader: PART_GLOW_VERTEX,
-              fragmentShader: PART_GLOW_FRAGMENT,
-              uniforms,
-              transparent: true,
-            });
-            shaderUniformsRef.current.push(uniforms);
-
-            const mesh = new THREE.Mesh(geo, mat);
-            mesh.position.set(...part.position);
-            mesh.rotation.set(
-              part.rotation[0] * Math.PI / 180,
-              part.rotation[1] * Math.PI / 180,
-              part.rotation[2] * Math.PI / 180,
-            );
-            mesh.userData.partId = part.id;
-            assemblyGroup.add(mesh);
-
-            // Halo around active part
-            const haloGeo = geo.clone();
-            const haloUniforms = {
-              uColor: { value: partColor },
-              uTime: { value: 0 },
-              uPower: { value: 2.2 },
-              uAlpha: { value: 0.15 },
-            };
-            const haloMat = new THREE.ShaderMaterial({
-              vertexShader: PART_HALO_VERTEX,
-              fragmentShader: PART_HALO_FRAGMENT,
-              uniforms: haloUniforms,
-              transparent: true,
-              side: THREE.BackSide,
-              depthWrite: false,
-              blending: THREE.AdditiveBlending,
-            });
-            shaderUniformsRef.current.push(haloUniforms);
-            const haloMesh = new THREE.Mesh(haloGeo, haloMat);
-            haloMesh.scale.multiplyScalar(1.08);
-            haloMesh.position.copy(mesh.position);
-            haloMesh.rotation.copy(mesh.rotation);
-            assemblyGroup.add(haloMesh);
-          } else {
-            // Inactive part: semi-transparent standard material
-            const mat = new THREE.MeshStandardMaterial({
-              color: partColor,
-              roughness: 0.6,
-              metalness: 0.2,
-              opacity: 0.3,
-              transparent: true,
-              depthWrite: false,
-            });
-            const mesh = new THREE.Mesh(geo, mat);
-            mesh.position.set(...part.position);
-            mesh.rotation.set(
-              part.rotation[0] * Math.PI / 180,
-              part.rotation[1] * Math.PI / 180,
-              part.rotation[2] * Math.PI / 180,
-            );
-            mesh.userData.partId = part.id;
-            assemblyGroup.add(mesh);
-          }
-        } catch (e) {
-          console.warn(`CSG failed for part ${part.name}:`, e);
-        }
-      }
-
-      // Render join points
-      for (const join of assembly.joins) {
-        const joinColor = new THREE.Color(colors.joinCyan);
-        for (const point of join.points) {
-          const joinGeo = new THREE.SphereGeometry(2, 16, 16);
-          const joinUniforms = {
-            uColor: { value: joinColor },
-            uTime: { value: 0 },
-          };
-          const joinMat = new THREE.ShaderMaterial({
-            vertexShader: JOIN_VERTEX,
-            fragmentShader: JOIN_FRAGMENT,
-            uniforms: joinUniforms,
-            transparent: true,
-            blending: THREE.AdditiveBlending,
-            depthWrite: false,
-          });
-          shaderUniformsRef.current.push(joinUniforms);
-          const joinMesh = new THREE.Mesh(joinGeo, joinMat);
-          joinMesh.position.set(...point);
-          assemblyGroup.add(joinMesh);
-        }
-      }
-
-      return;
-    }
-
-    // Print view — single part with bed overlay
-    if (viewMode === 'print') {
-      group.visible = true;
-      assemblyGroup.visible = false;
-
-      // Show print bed ghost box
-      const state = usePartStore.getState();
-      let bed = { x: 256, y: 256, z: 256 };
-      if (state.assembly && state.activePartId) {
-        const part = state.assembly.parts.find((p) => p.id === state.activePartId);
-        if (part) bed = part.printBed;
-      }
-
-      const bedGeo = new THREE.BoxGeometry(bed.x, bed.y, bed.z);
-      const bedMat = new THREE.MeshBasicMaterial({
-        color: colors.bedGhost,
-        wireframe: true,
-        opacity: 0.15,
-        transparent: true,
-      });
-      const bedMesh = new THREE.Mesh(bedGeo, bedMat);
-      bedMesh.position.set(0, bed.y / 2, 0);
-      group.add(bedMesh);
-
-      // Check if any shape exceeds bed bounds and warn
-      for (const shape of shapes.filter((s) => s.visible)) {
-        const geo = buildGeometry(shape);
-        geo.computeBoundingBox();
-        const bb = geo.boundingBox!;
-        const exceeds = bb.max.x - bb.min.x > bed.x || bb.max.y - bb.min.y > bed.y || bb.max.z - bb.min.z > bed.z;
-
-        const isSelected = shape.id === selectedId;
-
-        if (exceeds) {
-          // Red warning material
-          const mat = new THREE.MeshPhongMaterial({
-            color: colors.bedWarn,
-            specular: 0x442222,
-            shininess: 30,
-            opacity: 0.7,
-            transparent: true,
-          });
-          group.add(new THREE.Mesh(geo, mat));
-        } else {
-          const mat = new THREE.MeshPhongMaterial({
-            color: isSelected ? colors.white : operationColors[shape.operation],
-            specular: 0x554400,
-            shininess: 40,
-            opacity: isSelected ? 0.9 : 0.8,
-            transparent: isSelected,
-          });
-          group.add(new THREE.Mesh(geo, mat));
-        }
-      }
-
-      // Also show CSG result
-      try {
-        const csgGeo = computeCSG(shapes);
-        if (csgGeo) {
-          const mat = new THREE.MeshStandardMaterial({
-            color: colors.amber,
-            roughness: 0.4,
-            metalness: 0.3,
-          });
-          const mesh = new THREE.Mesh(csgGeo, mat);
-          // Offset slightly so it doesn't z-fight with individual shapes
-          // Actually, just show CSG result only, not both
-        }
-      } catch (e) {
-        // CSG optional in print view
-      }
-
-      return;
-    }
-
-    // Standard part editing modes (combined / individual / wireframe)
-    group.visible = true;
-    assemblyGroup.visible = false;
-
-    if (viewMode === 'combined' || viewMode === 'wireframe') {
-      try {
-        const geo = computeCSG(shapes);
-        if (geo) {
-          if (viewMode === 'combined') {
-            const mat = new THREE.MeshStandardMaterial({
-              color: colors.amber,
-              roughness: 0.4,
-              metalness: 0.3,
-            });
-            const mesh = new THREE.Mesh(geo, mat);
-            group.add(mesh);
-
-            // Edge overlay — amber edges glow with bloom
-            const edges = new THREE.EdgesGeometry(geo, 15);
-            const line = new THREE.LineSegments(edges, new THREE.LineBasicMaterial({
-              color: 0xd4a017,
-              opacity: 0.6,
-              transparent: true,
-            }));
-            group.add(line);
-          } else {
-            const wireMat = new THREE.MeshBasicMaterial({ color: colors.amber, wireframe: true, opacity: 0.6, transparent: true });
-            group.add(new THREE.Mesh(geo, wireMat));
-          }
-        }
-      } catch (e) {
-        console.warn('CSG computation failed:', e);
-      }
-
-      if (viewMode === 'wireframe') {
-        for (const shape of shapes.filter((s) => s.visible)) {
-          const geo = buildGeometry(shape);
-          const mat = new THREE.MeshBasicMaterial({
-            color: operationColors[shape.operation],
-            wireframe: true,
-            opacity: 0.2,
-            transparent: true,
-          });
-          group.add(new THREE.Mesh(geo, mat));
-        }
-      }
-    } else if (viewMode === 'individual') {
-      for (const shape of shapes.filter((s) => s.visible)) {
-        const geo = buildGeometry(shape);
-        const isSelected = shape.id === selectedId;
-        const mat = new THREE.MeshPhongMaterial({
-          color: isSelected ? colors.white : operationColors[shape.operation],
-          specular: 0x222222,
-          shininess: 30,
-          opacity: isSelected ? 0.9 : shape.operation === 'add' ? 0.6 : 0.4,
-          transparent: true,
-          depthWrite: false,
-        });
-        group.add(new THREE.Mesh(geo, mat));
-      }
-    }
+    const { geometries } = useLibraryStore.getState();
+    renderScene(ctx, {
+      shapes,
+      viewMode,
+      selectedId,
+      assembly,
+      activePartId,
+      meshGeometries: geometries,
+    });
   }, []);
 
   // Subscribe to store changes with debounce
@@ -488,10 +235,21 @@ export default function Viewport() {
       }
     );
 
+    // Mesh parts borrow geometry from the library, so its changes redraw too
+    const unsubLibrary = useLibraryStore.subscribe((state, prevState) => {
+      if (state.geometries !== prevState.geometries) {
+        if (debounceRef.current) clearTimeout(debounceRef.current);
+        debounceRef.current = setTimeout(rebuildScene, 200);
+      }
+    });
+
     // Initial build
     rebuildScene();
 
-    return unsub;
+    return () => {
+      unsub();
+      unsubLibrary();
+    };
   }, [rebuildScene]);
 
   // Handle Escape key to go back to assembly view
@@ -514,9 +272,210 @@ export default function Viewport() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  // Assembly-view part gestures: click to select, drag to move (shift-drag for
+  // height), click empty space to deselect. Runs in the capture phase so a grab
+  // on a part wins against OrbitControls; empty space still orbits.
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const raycaster = new THREE.Raycaster();
+    const ndcFrom = (e: PointerEvent) => {
+      const rect = container.getBoundingClientRect();
+      return new THREE.Vector2(
+        ((e.clientX - rect.left) / rect.width) * 2 - 1,
+        -((e.clientY - rect.top) / rect.height) * 2 + 1,
+      );
+    };
+
+    const pickPart = (e: PointerEvent): { partId: string; point: THREE.Vector3 } | null => {
+      const camera = cameraRef.current;
+      if (!camera) return null;
+      raycaster.setFromCamera(ndcFrom(e), camera);
+      const meshes: THREE.Mesh[] = [];
+      assemblyGroupRef.current.traverse((c) => {
+        const m = c as THREE.Mesh;
+        if (m.isMesh && m.userData.partId) meshes.push(m);
+      });
+      const hits = raycaster.intersectObjects(meshes, false);
+      if (hits.length === 0) return null;
+      return { partId: hits[0].object.userData.partId as string, point: hits[0].point.clone() };
+    };
+
+    interface DragState {
+      partId: string;
+      plane: THREE.Plane;
+      /** part.position − grab point, so the part doesn't jump to the cursor */
+      offset: THREE.Vector3;
+      origin: [number, number, number];
+      vertical: boolean;
+      startX: number;
+      startY: number;
+      moved: boolean;
+      lastPos: [number, number, number];
+    }
+    let drag: DragState | null = null;
+    let emptyDown: { x: number; y: number } | null = null;
+
+    const snap5 = (v: number) => Math.round(v / 5) * 5;
+
+    // Move the rendered meshes directly during the drag — the store commit (and the
+    // full scene rebuild it triggers) waits for pointerup. Looked up fresh each time
+    // so a mid-drag rebuild can't leave us holding disposed meshes.
+    const applyMeshPosition = (partId: string, pos: [number, number, number]) => {
+      assemblyGroupRef.current.traverse((c) => {
+        if ((c as THREE.Mesh).isMesh && c.userData.partId === partId) {
+          c.position.set(pos[0], pos[1], pos[2]);
+        }
+      });
+    };
+
+    const onMove = (e: PointerEvent) => {
+      if (!drag) return;
+      const camera = cameraRef.current;
+      if (!camera) return;
+      if (!drag.moved) {
+        const dx = e.clientX - drag.startX;
+        const dy = e.clientY - drag.startY;
+        if (dx * dx + dy * dy < 25) return; // still a click until 5px
+        drag.moved = true;
+      }
+      raycaster.setFromCamera(ndcFrom(e), camera);
+      const hit = new THREE.Vector3();
+      if (!raycaster.ray.intersectPlane(drag.plane, hit)) return;
+      const target = hit.add(drag.offset);
+      const pos: [number, number, number] = drag.vertical
+        ? [drag.origin[0], Math.max(0, snap5(target.y)), drag.origin[2]]
+        : [snap5(target.x), drag.origin[1], snap5(target.z)];
+      drag.lastPos = pos;
+      applyMeshPosition(drag.partId, pos);
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      if (controlsRef.current) controlsRef.current.enabled = true;
+      if (!drag) return;
+      const { partId, moved, lastPos } = drag;
+      drag = null;
+      const store = usePartStore.getState();
+      if (moved) store.updatePart(partId, { position: lastPos });
+      store.setActivePart(partId);
+    };
+
+    const onDown = (e: PointerEvent) => {
+      if (e.button !== 0) return;
+      const state = usePartStore.getState();
+      if (state.viewMode !== 'assembly' || !state.assembly) return;
+
+      const hit = pickPart(e);
+      if (!hit) {
+        emptyDown = { x: e.clientX, y: e.clientY };
+        return;
+      }
+      const part = state.assembly.parts.find((p) => p.id === hit.partId);
+      if (!part) return;
+
+      e.stopPropagation(); // OrbitControls sits this one out
+      e.preventDefault();
+
+      const camera = cameraRef.current;
+      if (!camera) return;
+      const vertical = e.shiftKey;
+      let plane: THREE.Plane;
+      if (vertical) {
+        // Camera-facing vertical plane through the grab point; only Y is taken from it
+        const camDir = new THREE.Vector3();
+        camera.getWorldDirection(camDir);
+        camDir.y = 0;
+        if (camDir.lengthSq() < 1e-6) camDir.set(0, 0, 1);
+        camDir.normalize();
+        plane = new THREE.Plane().setFromNormalAndCoplanarPoint(camDir, hit.point);
+      } else {
+        // Horizontal plane at grab height, so the part tracks the cursor without jumping
+        plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -hit.point.y);
+      }
+
+      drag = {
+        partId: part.id,
+        plane,
+        offset: new THREE.Vector3(...part.position).sub(hit.point),
+        origin: [...part.position],
+        vertical,
+        startX: e.clientX,
+        startY: e.clientY,
+        moved: false,
+        lastPos: [...part.position],
+      };
+      if (controlsRef.current) controlsRef.current.enabled = false;
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    };
+
+    // Click on nothing (no orbit movement) clears the selection
+    const onUpEmpty = (e: PointerEvent) => {
+      if (!emptyDown) return;
+      const dx = e.clientX - emptyDown.x;
+      const dy = e.clientY - emptyDown.y;
+      emptyDown = null;
+      if (dx * dx + dy * dy < 25) {
+        const s = usePartStore.getState();
+        if (s.viewMode === 'assembly' && s.activePartId) s.setActivePart(null);
+      }
+    };
+
+    container.addEventListener('pointerdown', onDown, true);
+    container.addEventListener('pointerup', onUpEmpty);
+    return () => {
+      container.removeEventListener('pointerdown', onDown, true);
+      container.removeEventListener('pointerup', onUpEmpty);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+  }, []);
+
+  // Drop a library card into the scene: raycast the drop point onto the ground
+  // plane and place the part there, snapped to a 5 mm grid.
+  const handleAssetDrop = useCallback((e: React.DragEvent<HTMLDivElement>) => {
+    const assetId = e.dataTransfer.getData('application/x-partforge-asset');
+    if (!assetId) return;
+    e.preventDefault();
+
+    const container = containerRef.current;
+    const camera = cameraRef.current;
+    if (!container || !camera) return;
+
+    const asset = useLibraryStore.getState().assets.find((a) => a.id === assetId);
+    if (!asset) return;
+
+    const rect = container.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((e.clientX - rect.left) / rect.width) * 2 - 1,
+      -((e.clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(ndc, camera);
+
+    const ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    const hit = new THREE.Vector3();
+    if (!raycaster.ray.intersectPlane(ground, hit)) return; // looking at the sky
+
+    const snap = (v: number) => Math.round(v / 5) * 5;
+    usePartStore
+      .getState()
+      .addMeshPart(asset.name, asset.id, asset.size, [snap(hit.x), 0, snap(hit.z)]);
+  }, []);
+
   return (
     <div
       ref={containerRef}
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes('application/x-partforge-asset')) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+        }
+      }}
+      onDrop={handleAssetDrop}
       style={{ width: '100%', height: '100%', position: 'relative' }}
     />
   );

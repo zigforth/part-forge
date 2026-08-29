@@ -66,6 +66,13 @@ interface PartStore {
 
   createAssembly: (name: string) => void;
   addPart: (name: string) => void;
+  /** Place a library mesh in the assembly, creating the assembly if none exists. */
+  addMeshPart: (
+    name: string,
+    assetId: string,
+    sizeMm: { x: number; y: number; z: number },
+    position: [number, number, number],
+  ) => void;
   removePart: (id: string) => void;
   setActivePart: (id: string | null) => void;
   updatePart: (id: string, updates: Partial<Pick<Part, 'name' | 'position' | 'rotation' | 'printBed'>>) => void;
@@ -252,6 +259,7 @@ export const usePartStore = create<PartStore>((set, get) => ({
   addPart: (name) => {
     const part: Part = {
       id: genPartId(),
+      kind: 'shapes',
       name,
       shapes: [],
       position: [0, 0, 0],
@@ -265,6 +273,34 @@ export const usePartStore = create<PartStore>((set, get) => ({
           ...s.assembly,
           parts: [...s.assembly.parts, part],
         },
+      };
+    });
+  },
+
+  addMeshPart: (name, assetId, sizeMm, position) => {
+    const part: Part = {
+      id: genPartId(),
+      kind: 'mesh',
+      name,
+      assetId,
+      sizeMm,
+      position,
+      rotation: [0, 0, 0],
+      printBed: { ...DEFAULT_PRINT_BED },
+    };
+    set((s) => {
+      // Dropping the first part into an empty scene shouldn't require setting
+      // up an assembly by hand first.
+      const assembly = s.assembly ?? {
+        id: genAssemblyId(),
+        name: 'rack',
+        parts: [],
+        joins: [],
+      };
+      return {
+        assembly: { ...assembly, parts: [...assembly.parts, part] },
+        activePartId: part.id,
+        viewMode: 'assembly',
       };
     });
   },
@@ -317,7 +353,7 @@ export const usePartStore = create<PartStore>((set, get) => ({
         assembly: {
           ...s.assembly,
           parts: s.assembly.parts.map((p) =>
-            p.id === s.activePartId
+            p.id === s.activePartId && p.kind === 'shapes'
               ? { ...p, shapes: JSON.parse(JSON.stringify(s.shapes)) }
               : p
           ),
@@ -330,7 +366,8 @@ export const usePartStore = create<PartStore>((set, get) => ({
     const state = get();
     if (!state.assembly) return;
     const part = state.assembly.parts.find((p) => p.id === partId);
-    if (!part) return;
+    // Mesh parts have no shapes to edit — leave the editor untouched
+    if (!part || part.kind !== 'shapes') return;
     const shapes: Shape[] = part.shapes.map((s) => ({ ...s, id: genId() }));
     set((s) => ({
       shapes,
@@ -383,6 +420,10 @@ export const usePartStore = create<PartStore>((set, get) => ({
     try {
       const data = JSON.parse(json);
       if (data.assembly) {
+        // Files saved before mesh parts existed have no kind discriminant
+        data.assembly.parts = (data.assembly.parts ?? []).map(
+          (p: Record<string, unknown>) => (p.kind ? p : { ...p, kind: 'shapes' }),
+        );
         set({
           assembly: data.assembly,
           activePartId: null,

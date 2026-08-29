@@ -16,7 +16,6 @@ export default function AssemblyTree() {
   const setActivePart = usePartStore((s) => s.setActivePart);
   const addPart = usePartStore((s) => s.addPart);
   const removePart = usePartStore((s) => s.removePart);
-  const updatePart = usePartStore((s) => s.updatePart);
   const removeJoin = usePartStore((s) => s.removeJoin);
   const viewMode = usePartStore((s) => s.viewMode);
   const [newPartName, setNewPartName] = useState('');
@@ -59,7 +58,7 @@ export default function AssemblyTree() {
               {part.name}
             </span>
             <span style={{ color: colors.textMuted, fontSize: 10 }}>
-              {part.shapes.length}sh
+              {part.kind === 'mesh' ? 'stl' : `${part.shapes.length}sh`}
             </span>
             <div style={{ display: 'flex', gap: 2 }} onClick={(e) => e.stopPropagation()}>
               <button

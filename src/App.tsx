@@ -1,14 +1,30 @@
-import { useEffect } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Toolbar from './components/Toolbar';
 import PromptBar from './components/PromptBar';
 import Viewport from './components/Viewport';
 import ShapeTree from './components/ShapeTree';
 import AssemblyTree from './components/AssemblyTree';
+import LibraryPanel from './components/LibraryPanel';
 import ParamPanel from './components/ParamPanel';
 import { usePartStore } from './store/usePartStore';
 import { colors } from './theme/tokens';
 
+const RAIL_MIN = 220;
+const RAIL_MAX = 640;
+const RAIL_KEY = 'pf.railWidth';
+
 export default function App() {
+  const [railWidth, setRailWidth] = useState(() => {
+    try {
+      const saved = Number(localStorage.getItem(RAIL_KEY));
+      if (Number.isFinite(saved) && saved >= RAIL_MIN && saved <= RAIL_MAX) return saved;
+    } catch {
+      // storage unavailable — fall through to the default
+    }
+    return 280;
+  });
+  const railWidthRef = useRef(railWidth);
+
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement;
@@ -72,18 +88,59 @@ export default function App() {
       <Toolbar />
       <PromptBar />
       <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
-        <div style={{ flex: 1, position: 'relative' }}>
+        {/* minWidth 0 — without it the canvas's pixel width sets the flex minimum
+            and the rail can never grow */}
+        <div style={{ flex: 1, minWidth: 0, position: 'relative', overflow: 'hidden' }}>
           <Viewport />
         </div>
+        <div
+          onPointerDown={(e) => {
+            // Window-level listeners, not pointer capture — the drag has to keep
+            // working while the cursor crosses the WebGL canvas or leaves the window.
+            e.preventDefault();
+            const startX = e.clientX;
+            const startW = railWidth;
+            const prevSelect = document.body.style.userSelect;
+            document.body.style.userSelect = 'none'; // no text selection mid-drag
+
+            const onMove = (ev: PointerEvent) => {
+              const w = Math.min(RAIL_MAX, Math.max(RAIL_MIN, startW + (startX - ev.clientX)));
+              railWidthRef.current = w;
+              setRailWidth(w);
+            };
+            const onUp = () => {
+              window.removeEventListener('pointermove', onMove);
+              window.removeEventListener('pointerup', onUp);
+              window.removeEventListener('pointercancel', onUp);
+              document.body.style.userSelect = prevSelect;
+              try {
+                localStorage.setItem(RAIL_KEY, String(railWidthRef.current));
+              } catch {
+                // storage unavailable — width just won't persist
+              }
+            };
+            window.addEventListener('pointermove', onMove);
+            window.addEventListener('pointerup', onUp);
+            window.addEventListener('pointercancel', onUp);
+          }}
+          title="drag to resize"
+          style={{
+            width: 8,
+            cursor: 'col-resize',
+            flexShrink: 0,
+            background: colors.border,
+            touchAction: 'none',
+          }}
+        />
         <div style={{
-          width: 280,
+          width: railWidth,
           display: 'flex',
           flexDirection: 'column',
-          borderLeft: `1px solid ${colors.border}`,
           background: colors.bgPanel,
           flexShrink: 0,
         }}>
           <div style={{ flex: 1, overflowY: 'auto', borderBottom: `1px solid ${colors.border}` }}>
+            <LibraryPanel />
             <AssemblyTree />
             <ShapeTree />
           </div>

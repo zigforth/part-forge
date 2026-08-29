@@ -29,3 +29,6 @@ __pycache__/
 
 # Env
 .env
+
+# Downloaded rack models (kept local, not repo data)
+samples/
